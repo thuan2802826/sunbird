@@ -1764,6 +1764,37 @@ fn stay_after_forward<'js>(ctx: &Ctx<'js>, plugin: &str) -> rquickjs::Result<Fun
    hold_handle(ctx, plugin, Hold::StayAfterForward)
 }
 
+fn send_media_key(action: &str) -> bool {
+   #[cfg(windows)]
+   {
+      const KEYEVENTF_KEYUP: u32 = 0x0002;
+      unsafe extern "system" {
+         fn keybd_event(vk: u8, scan: u8, flags: u32, extra: usize);
+      }
+      let vk: u8 = match action {
+         "play_pause" => 0xB3,
+         "next" => 0xB0,
+         "prev" => 0xB1,
+         "vol_up" => 0xAF,
+         "vol_down" => 0xAE,
+         "mute" => 0xAD,
+         _ => return false,
+      };
+      // SAFETY: `keybd_event` is a standard Win32 user32 API accepting plain
+      // virtual-key codes and flags with no pointer arguments.
+      unsafe {
+         keybd_event(vk, 0, 0, 0);
+         keybd_event(vk, 0, KEYEVENTF_KEYUP, 0);
+      }
+      true
+   }
+   #[cfg(not(windows))]
+   {
+      let _ = action;
+      false
+   }
+}
+
 fn spotify_object<'js>(ctx: &Ctx<'js>, plugin: &str) -> rquickjs::Result<Object<'js>> {
    let object = Object::new(ctx.clone())?;
    for (name, tweak) in [
@@ -1780,6 +1811,10 @@ fn spotify_object<'js>(ctx: &Ctx<'js>, plugin: &str) -> rquickjs::Result<Object<
          )?;
       }
    }
+   object.set(
+      "mediaKey",
+      Function::new(ctx.clone(), |action: String| send_media_key(&action))?,
+   )?;
    Ok(object)
 }
 

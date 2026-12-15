@@ -133,21 +133,21 @@ const WHITE_SPACE_NOWRAP: u8 = 1;
 /// A panel's padding, border and gap below it, its title over its subtitle,
 /// and the gap before each part after them. Spacers hold this much room, so
 /// the parts have fixed heights.
-const CARD_GAP_PX: f32 = 6.0;
-const FRAME_PX: f32 = 18.0 + CARD_GAP_PX;
+const CARD_GAP_PX: f32 = 4.0;
+const FRAME_PX: f32 = 20.0 + CARD_GAP_PX;
 const TEXT_PX: f32 = 38.0;
 /// What each line after the first adds to the title and to the subtitle (a
 /// plugin breaks long text with `\n`, which GPUI's text layout honors).
 const TITLE_LINE_PX: f32 = 20.0;
 const SUBTITLE_LINE_PX: f32 = 18.0;
-const GAP_PX: f32 = 6.0;
-const PROGRESS_PX: f32 = 24.0;
-const BAR_PX: f32 = 4.0;
-const BUTTONS_PX: f32 = 28.0;
+const GAP_PX: f32 = 8.0;
+const PROGRESS_PX: f32 = 16.0;
+const BAR_PX: f32 = 3.0;
+const BUTTONS_PX: f32 = 32.0;
 /// The image is as tall as the title and subtitle, with a little room and
 /// rounding.
-const IMAGE_GAP_PX: f32 = 8.0;
-const IMAGE_RADIUS_PX: f32 = 4.0;
+const IMAGE_GAP_PX: f32 = 10.0;
+const IMAGE_RADIUS_PX: f32 = 6.0;
 
 /// How tall `panel` draws.
 fn height(panel: &Panel) -> f32 {
@@ -384,15 +384,17 @@ fn spacer(px: f32) -> Option<RawDiv> {
    Some(spacer)
 }
 
-/// Panel `index`: its title over its subtitle, then its buttons spread across
-/// the width, styled as a rounded surface card matching Discord's floating
-/// account pill below it.
+/// Panel `index`: RustCord-style floating dark surface card — header (album
+/// art + title/subtitle), centered transport controls with a white circular
+/// Play/Pause primary button, and an inline slim progress bar at the bottom.
 fn card(panel: &Panel, top: f32, px: f32) -> Option<RawDiv> {
+   const WHITE: [f32; 4] = [0.0, 0.0, 0.96, 1.0];
+   const SPOTIFY_GREEN: [f32; 4] = [0.391, 0.73, 0.42, 1.0];
+
    let palette = mana_theme::sunbird_palette();
    let bg = mana_theme::color_to_hsla(palette.bg_surface, None);
    let line = mana_theme::color_to_hsla(palette.border, None);
    let icon = mana_theme::color_to_hsla(palette.icon, None);
-   let accent = mana_theme::color_to_hsla(palette.accent, None);
    let muted = mana_theme::color_to_hsla(palette.text_muted, None);
    let mut card = v_stack(GAP_PX)?;
    style_div(&mut card, |s| {
@@ -403,29 +405,31 @@ fn card(panel: &Panel, top: f32, px: f32) -> Option<RawDiv> {
       s.length(s.at.size[1], gpui_px(px - CARD_GAP_PX));
       s.set(s.at.overflow_x, OVERFLOW_HIDDEN);
       s.set(s.at.white_space, WHITE_SPACE_NOWRAP);
-      s.lengths(&s.at.padding, gpui_px(8.0));
-      s.lengths(&s.at.corner_radii, gpui_px(8.0));
+      s.lengths(&s.at.padding, gpui_px(9.0));
+      s.lengths(&s.at.corner_radii, gpui_px(10.0));
       s.solid_background(bg);
       s.lengths(&s.at.border_widths, gpui_px(1.0));
       s.hsla(s.at.border_color, line);
    });
    card = push_div(card, heading(panel)?);
-   if let Some(progress) = &panel.progress {
-      card = push_div(card, progress_bar(progress, line, accent, muted)?);
-   }
    if !panel.buttons.is_empty() {
       let mut row = h_row(0.0, true)?;
       style_div(&mut row, |s| {
          s.length(s.at.size[0], W_FULL);
+         s.length(s.at.size[1], gpui_px(BUTTONS_PX));
          s.set(s.at.align_items, ALIGN_CENTER);
       });
       for button in &panel.buttons {
-         let color = if button.active { accent } else { icon };
-         if let Some(cell) = button_cell(button, color) {
+         let primary = button.label == "Play" || button.label == "Pause";
+         let color = if button.active { SPOTIFY_GREEN } else { icon };
+         if let Some(cell) = button_cell(button, color, primary) {
             row = push_div(row, cell);
          }
       }
       card = push_div(card, row);
+   }
+   if let Some(progress) = &panel.progress {
+      card = push_div(card, progress_bar(progress, line, WHITE, muted)?);
    }
    Some(card)
 }
@@ -453,19 +457,35 @@ fn heading(panel: &Panel) -> Option<RawDiv> {
    Some(push_div(row, text))
 }
 
-/// A bar in the theme's border color filled in its accent color, over a row
-/// with the start and end labels in its muted text color.
+/// An inline slim progress bar: `start` on the left, white filled bar in the
+/// middle, `end` on the right — matching RustCord's Spotify controller.
 fn progress_bar(
    progress: &Progress,
    track: [f32; 4],
    fill: [f32; 4],
    muted: [f32; 4],
 ) -> Option<RawDiv> {
-   let mut part = v_stack(4.0)?;
-   style_div(&mut part, |s| {
+   let make_time = |text: &str| -> Option<RawDiv> {
+      let mut label = raw_div()?;
+      style_div(&mut label, |s| {
+         s.float(s.at.flex_shrink, 0.0);
+         s.length(s.at.font_size, gpui_px(11.0));
+         s.length(s.at.line_height, gpui_px(14.0));
+         s.hsla(s.at.text_color, muted);
+      });
+      let mut text = str_to_any(text)?;
+      push_any(&mut label, &mut text);
+      Some(label)
+   };
+
+   let mut row = h_row(8.0, false)?;
+   style_div(&mut row, |s| {
       s.length(s.at.size[0], W_FULL);
       s.length(s.at.size[1], gpui_px(PROGRESS_PX));
+      s.set(s.at.align_items, ALIGN_CENTER);
    });
+   row = push_div(row, make_time(&progress.start)?);
+
    let mut bar = raw_div()?;
    style_div(&mut bar, |s| {
       s.length(s.at.size[0], W_FULL);
@@ -484,34 +504,40 @@ fn progress_bar(
       s.solid_background(fill);
    });
    bar = push_div(bar, filled);
-   part = push_div(part, bar);
-   let mut times = h_row(0.0, true)?;
-   style_div(&mut times, |s| s.length(s.at.size[0], W_FULL));
-   for text in [&progress.start, &progress.end] {
-      let mut label = raw_div()?;
-      style_div(&mut label, |s| {
-         s.length(s.at.font_size, gpui_px(12.0));
-         s.length(s.at.line_height, gpui_px(16.0));
-         s.hsla(s.at.text_color, muted);
-      });
-      let mut text = str_to_any(text)?;
-      push_any(&mut label, &mut text);
-      times = push_div(times, label);
-   }
-   Some(push_div(part, times))
+   row = push_div(row, bar);
+   row = push_div(row, make_time(&progress.end)?);
+   Some(row)
 }
 
-/// A button drawn like the chat bar's: its icon in Discord's interactive icon
-/// color, or its label in that color without one.
-fn button_cell(button: &Button, color: [f32; 4]) -> Option<RawDiv> {
+/// A button drawn like the chat bar's, or a white circular primary button for
+/// Play/Pause.
+fn button_cell(button: &Button, color: [f32; 4], primary: bool) -> Option<RawDiv> {
+   const CIRCLE_BG: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
+   const CIRCLE_FG: [f32; 4] = [0.0, 0.0, 0.08, 1.0];
+
    let mut cell = h_row(0.0, false)?;
    style_div(&mut cell, |s| {
       s.set(s.at.mouse_cursor, CURSOR_POINTING_HAND);
-      s.lengths(&s.at.padding, gpui_px(4.0));
+      s.set(s.at.align_items, ALIGN_CENTER);
+      if primary {
+         s.length(s.at.size[0], gpui_px(28.0));
+         s.length(s.at.size[1], gpui_px(28.0));
+         s.lengths(&s.at.padding, gpui_px(6.0));
+         s.lengths(&s.at.corner_radii, gpui_px(14.0));
+         s.solid_background(CIRCLE_BG);
+      } else {
+         s.lengths(&s.at.padding, gpui_px(4.0));
+      }
    });
+   let icon_color = if primary { CIRCLE_FG } else { color };
+   let icon_size = if primary {
+      gpui_px(16.0)
+   } else {
+      gpui_rems(ICON_REMS)
+   };
    if let Some(mut icon) = button
       .icon
-      .and_then(|path| svg_any(path, gpui_rems(ICON_REMS), color))
+      .and_then(|path| svg_any(path, icon_size, icon_color))
    {
       push_any(&mut cell, &mut icon);
    } else {
@@ -519,7 +545,7 @@ fn button_cell(button: &Button, color: [f32; 4]) -> Option<RawDiv> {
       style_div(&mut label, |s| {
          s.length(s.at.font_size, gpui_px(13.0));
          s.length(s.at.line_height, gpui_px(18.0));
-         s.hsla(s.at.text_color, color);
+         s.hsla(s.at.text_color, icon_color);
       });
       let mut text = str_to_any(&button.label)?;
       push_any(&mut label, &mut text);

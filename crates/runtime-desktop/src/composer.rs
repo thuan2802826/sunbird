@@ -867,6 +867,29 @@ pub mod buttons {
       found: &clickable::Clickable,
       prefix: &str,
    ) -> RawAnyElement {
+      let id = gpui::intern_str(&format!("{prefix}-{}", button.id));
+      tooltipped_raw(cell, id, &button.label, found)
+   }
+
+   /// Wraps `cell` in a Mana `Clickable` tooltip labeled `label` when tooltips
+   /// were located on this build, or converts `cell` directly to `AnyElement`.
+   pub(crate) fn wrap_tooltip(
+      cell: RawDiv,
+      id: &'static str,
+      label: &str,
+   ) -> Option<RawAnyElement> {
+      match CLICKABLE.get() {
+         Some(found) => Some(tooltipped_raw(cell, id, label, found)),
+         None => gpui::div_any(cell),
+      }
+   }
+
+   fn tooltipped_raw(
+      cell: RawDiv,
+      id: &'static str,
+      label: &str,
+      found: &clickable::Clickable,
+   ) -> RawAnyElement {
       type NewFn =
          unsafe extern "C" fn(*mut u8, *const u8, usize, *mut gpui::SharedString) -> *mut u8;
       type NewByIdFn =
@@ -874,8 +897,7 @@ pub mod buttons {
       type IntoAnyFn = unsafe extern "C" fn(*mut RawAnyElement, *mut u8) -> *mut RawAnyElement;
       let mut inner = std::mem::MaybeUninit::<RawAnyElement>::uninit();
       write_any(cell, inner.as_mut_ptr());
-      let id = gpui::intern_str(&format!("{prefix}-{}", button.id));
-      let mut label = gpui::SharedString::from_str(&button.label);
+      let mut label = gpui::SharedString::from_str(label);
       let mut built = gpui::Scratch::<CLICKABLE_CAP>::zeroed();
       let mut out = std::mem::MaybeUninit::<RawAnyElement>::uninit();
       // SAFETY: `found` was located and checked at install: `new` builds a

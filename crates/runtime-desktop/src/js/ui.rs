@@ -76,6 +76,7 @@ use crate::{
       self,
       Hold,
    },
+   hover_bar,
    icons,
    js::{
       Desktop,
@@ -114,6 +115,113 @@ pub struct DesktopAccessory<'js> {
    pub plugin:   String,
    pub priority: i32,
    pub render:   Function<'js>,
+}
+
+/// One pressable inline action inside a rendered `addMessageAccessory`.
+pub struct AccessoryActionPress<'js> {
+   pub id:           u64,
+   pub accessory_id: u64,
+   pub message_id:   u64,
+   pub plugin:       String,
+   pub on_press:     Function<'js>,
+}
+
+/// Ownership metadata for inline actions returned by a message accessory render.
+struct ActionOwner<'a, 'js> {
+   ctx:          &'a Ctx<'js>,
+   accessory_id: u64,
+   message_id:   u64,
+   plugin:       &'a str,
+}
+
+static NEXT_ACCESSORY_ACTION: AtomicU64 = AtomicU64::new(1);
+
+/// Upper bound on retained inline accessory action closures across messages.
+const MAX_ACCESSORY_ACTIONS: usize = 2048;
+
+fn clear_accessory_actions(ctx: &Ctx<'_>, accessory_id: u64, message_id: u64) {
+   if let Some(registry) = ctx.userdata::<Desktop<'_>>() {
+      registry
+         .accessory_actions
+         .borrow_mut()
+         .retain(|press| !(press.accessory_id == accessory_id && press.message_id == message_id));
+   }
+}
+
+fn parse_accessory_actions<'js>(
+   obj: &Object<'js>,
+   owner: &ActionOwner<'_, 'js>,
+) -> Vec<crate::gpui::AccessoryAction> {
+   let Ok(Some(list)) = obj.get::<_, Option<Array<'js>>>("actions") else {
+      return Vec::new();
+   };
+   let Some(registry) = owner.ctx.userdata::<Desktop<'js>>() else {
+      return Vec::new();
+   };
+   let mut presses = registry.accessory_actions.borrow_mut();
+   let mut out = Vec::new();
+   for item in list.iter::<Object<'js>>().filter_map(Result::ok).take(8) {
+      let Ok(Some(label)) = item.get::<_, Option<String>>("label") else {
+         continue;
+      };
+      if label.is_empty() {
+         continue;
+      }
+      let Ok(Some(on_press)) = item.get::<_, Option<Function<'js>>>("onPress") else {
+         continue;
+      };
+      let color = item
+         .get::<_, Option<f64>>("color")
+         .ok()
+         .flatten()
+         .map(to_argb);
+      let danger = item
+         .get::<_, Option<bool>>("danger")
+         .ok()
+         .flatten()
+         .unwrap_or(false);
+      let id = NEXT_ACCESSORY_ACTION.fetch_add(1, Ordering::Relaxed);
+      presses.push(AccessoryActionPress {
+         id,
+         accessory_id: owner.accessory_id,
+         message_id: owner.message_id,
+         plugin: owner.plugin.to_owned(),
+         on_press,
+      });
+      out.push(crate::gpui::AccessoryAction {
+         id,
+         label,
+         color,
+         danger,
+      });
+   }
+   if presses.len() > MAX_ACCESSORY_ACTIONS {
+      let excess = presses.len() - MAX_ACCESSORY_ACTIONS;
+      presses.drain(..excess);
+   }
+   out
+}
+
+/// Runs the `onPress` callback of inline message accessory action `id`.
+pub fn press_accessory_action(engine: &Engine, id: u64) {
+   engine.with(|ctx| {
+      let Some(registry) = ctx.userdata::<Desktop<'_>>() else {
+         return;
+      };
+      let found = registry
+         .accessory_actions
+         .borrow()
+         .iter()
+         .find(|press| press.id == id)
+         .map(|press| (press.plugin.clone(), press.on_press.clone()));
+      drop(registry);
+      let Some((plugin, press)) = found else {
+         return;
+      };
+      if let Err(err) = press.call::<_, Value<'_>>(()).catch(&ctx) {
+         log::error!("[{plugin}] addMessageAccessory action onPress: {err}");
+      }
+   });
 }
 
 /// A `phoenix.ui.addMemberDecoration` or `addMessageHeaderDecoration`
@@ -188,13 +296,18 @@ fn web_image(ctx: &Ctx<'_>, plugin: &str, uri: &str) -> bool {
 }
 
 /// What a render returned. Under message `message`, an object with `markup:
-/// true` has its text drawn as Discord markup.
-fn parse_rendered(
-   value: &Value<'_>,
+/// true` has its text drawn as Discord markup, and `actions` registers
+/// pressable inline links scoped to `action_owner`.
+fn parse_rendered<'js>(
+   value: &Value<'js>,
    priority: i32,
    may_load: MayLoad<'_>,
    message: Option<u64>,
+   action_owner: Option<&ActionOwner<'_, 'js>>,
 ) -> Option<RenderedAccessory> {
+   if let Some(owner) = action_owner {
+      clear_accessory_actions(owner.ctx, owner.accessory_id, owner.message_id);
+   }
    if value.is_null() || value.is_undefined() || value.as_bool() == Some(false) {
       return None;
    }
@@ -213,6 +326,7 @@ fn parse_rendered(
          side: Side::Start,
          header: false,
          markup: None,
+         actions: Vec::new(),
       });
    }
    if let Some(obj) = value.as_object() {
@@ -237,7 +351,15 @@ fn parse_rendered(
          .flatten()
          .map(to_argb);
       let icons = parse_icons(obj, may_load);
-      if text.is_empty() && tint.is_none() && text_color.is_none() && icons.is_empty() {
+      let actions = action_owner
+         .map(|owner| parse_accessory_actions(obj, owner))
+         .unwrap_or_default();
+      if text.is_empty()
+         && tint.is_none()
+         && text_color.is_none()
+         && icons.is_empty()
+         && actions.is_empty()
+      {
          return None;
       }
       let markup = message
@@ -253,6 +375,7 @@ fn parse_rendered(
          side: Side::Start,
          header: false,
          markup,
+         actions,
       });
    }
    None
@@ -359,14 +482,24 @@ fn evaluate_accessories_in_ctx<'js>(
             {
                let mid = message_id;
                let prio = acc.priority;
+               let acc_id = acc.id;
+               let acc_plugin = acc.plugin.clone();
                if let Ok(on_resolve) =
                   Function::new(ctx.clone(), move |ctx: Ctx<'js>, resolved: Value<'js>| {
-                     if accessories::is_current(mid, revision)
-                        && let Some(item) = parse_rendered(&resolved, prio, NO_IMAGES, Some(mid))
-                     {
-                        accessories::add_resolved(mid, item, revision, || {
-                           evaluate_sync_only(&ctx, mid)
-                        });
+                     if accessories::is_current(mid, revision) {
+                        let owner = ActionOwner {
+                           ctx:          &ctx,
+                           accessory_id: acc_id,
+                           message_id:   mid,
+                           plugin:       &acc_plugin,
+                        };
+                        if let Some(item) =
+                           parse_rendered(&resolved, prio, NO_IMAGES, Some(mid), Some(&owner))
+                        {
+                           accessories::add_resolved(mid, item, revision, || {
+                              evaluate_sync_only(&ctx, mid)
+                           });
+                        }
                      }
                   })
                {
@@ -375,8 +508,14 @@ fn evaluate_accessories_in_ctx<'js>(
             }
          },
          Ok(val) => {
+            let owner = ActionOwner {
+               ctx,
+               accessory_id: acc.id,
+               message_id,
+               plugin: &acc.plugin,
+            };
             if let Some(rendered) =
-               parse_rendered(&val, acc.priority, NO_IMAGES, Some(message_id))
+               parse_rendered(&val, acc.priority, NO_IMAGES, Some(message_id), Some(&owner))
             {
                out.push(rendered);
             }
@@ -408,10 +547,19 @@ fn evaluate_sync_only<'js>(ctx: &Ctx<'js>, message_id: u64) -> Vec<RenderedAcces
    for acc in snapshot {
       if let Ok(val) = acc.render.call::<_, Value<'_>>((arg.clone(),)).catch(ctx)
          && !val.is_promise()
-         && let Some(rendered) = parse_rendered(&val, acc.priority, NO_IMAGES, Some(message_id))
-         && !out.contains(&rendered)
       {
-         out.push(rendered);
+         let owner = ActionOwner {
+            ctx,
+            accessory_id: acc.id,
+            message_id,
+            plugin: &acc.plugin,
+         };
+         if let Some(rendered) =
+            parse_rendered(&val, acc.priority, NO_IMAGES, Some(message_id), Some(&owner))
+            && !out.contains(&rendered)
+         {
+            out.push(rendered);
+         }
       }
    }
    out
@@ -464,12 +612,14 @@ fn evaluate_decorations_in_ctx<'js>(
             // Member and message header rows draw only the SVG.
             let web: MayLoad<'_> = &|uri| web_image(ctx, &decoration.plugin, uri);
             let may_load = if place == Place::Channels { web } else { NO_IMAGES };
-            out.extend(parse_rendered(&val, decoration.priority, may_load, None).map(|rendered| {
-               RenderedAccessory {
-                  side: decoration.side,
-                  ..rendered
-               }
-            }));
+            out.extend(
+               parse_rendered(&val, decoration.priority, may_load, None, None).map(|rendered| {
+                  RenderedAccessory {
+                     side: decoration.side,
+                     ..rendered
+                  }
+               }),
+            );
          },
          Err(err) => log::error!("[{}] {} render: {err}", decoration.plugin, api_name(place)),
       }
@@ -508,7 +658,7 @@ fn evaluate_server_tooltips_in_ctx(ctx: &Ctx<'_>, guild_id: u64) -> Vec<Vec<crat
       let may_load = &|uri: &str| web_image(ctx, &tooltip.plugin, uri);
       let pieces = val.as_array().map_or_else(
          || {
-            parse_rendered(&val, tooltip.priority, may_load, None)
+            parse_rendered(&val, tooltip.priority, may_load, None, None)
                .map(|item| item.piece())
                .into_iter()
                .collect::<Vec<_>>()
@@ -517,7 +667,7 @@ fn evaluate_server_tooltips_in_ctx(ctx: &Ctx<'_>, guild_id: u64) -> Vec<Vec<crat
             list
                .iter::<Value<'_>>()
                .filter_map(Result::ok)
-               .filter_map(|item| parse_rendered(&item, tooltip.priority, may_load, None))
+               .filter_map(|item| parse_rendered(&item, tooltip.priority, may_load, None, None))
                .map(|item| item.piece())
                .collect::<Vec<_>>()
          },
@@ -702,6 +852,10 @@ fn add_message_accessory<'js>(
       if let Some(registry) = ctx.userdata::<Desktop<'js>>() {
          let mut list = registry.accessories.borrow_mut();
          list.retain(|entry| entry.id != id);
+         registry
+            .accessory_actions
+            .borrow_mut()
+            .retain(|press| press.accessory_id != id);
          accessories::set_active_count(list.len());
          accessories::clear_cache();
          accessories::redraw();
@@ -1846,6 +2000,145 @@ fn composer_icon(icon: Option<String>) -> Option<&'static str> {
       .and_then(|svg| crate::icons::register(&svg))
 }
 
+/// `phoenix.ui.addMessageToolbarButton`: an icon button on the message hover
+/// toolbar. `update` changes its label, tint or icon until it is removed.
+fn add_message_toolbar_button<'js>(
+   ctx: &Ctx<'js>,
+   plugin: &str,
+   options: &Object<'js>,
+) -> rquickjs::Result<Function<'js>> {
+   enum Tint {
+      Keep,
+      Clear,
+      Set(u32),
+   }
+
+   static NEXT_BUTTON: AtomicU64 = AtomicU64::new(1);
+
+   let label = options.get::<_, String>("label")?;
+   let tint = options.get::<_, Option<u32>>("tint")?;
+   let priority = options.get::<_, Option<i32>>("priority")?.unwrap_or(0);
+   let icon = composer_icon(options.get::<_, Option<String>>("icon")?);
+   let on_press = options.get::<_, Function<'js>>("onPress")?;
+   if !hover_bar::hooked() {
+      log::warn!(
+         "[{plugin}] addMessageToolbarButton: the message hover bar isn't hooked on this build"
+      );
+      return noop_handle(ctx);
+   }
+   if granted(ctx, plugin).is_none() {
+      return noop_handle(ctx);
+   }
+   let Some(registry) = ctx.userdata::<Desktop<'js>>() else {
+      return noop_handle(ctx);
+   };
+   let id = NEXT_BUTTON.fetch_add(1, Ordering::Relaxed);
+   registry
+      .message_toolbar_buttons
+      .borrow_mut()
+      .push((id, plugin.to_owned(), on_press));
+   drop(registry);
+
+   let state = Rc::new(RefCell::new((label.clone(), tint, priority, icon)));
+   hover_bar::set(id, label, tint, priority, icon);
+
+   let remove = Function::new(ctx.clone(), move |ctx: Ctx<'js>| {
+      let Some(registry) = ctx.userdata::<Desktop<'js>>() else {
+         return;
+      };
+      registry
+         .message_toolbar_buttons
+         .borrow_mut()
+         .retain(|(held, ..)| *held != id);
+      hover_bar::remove(&[id]);
+   })?;
+   remove.set(
+      "update",
+      Function::new(
+         ctx.clone(),
+         move |ctx: Ctx<'js>, patch: Object<'js>| -> rquickjs::Result<()> {
+            let label = patch.get::<_, Option<String>>("label")?;
+            let tint = if patch.contains_key("tint")? {
+               patch
+                  .get::<_, Option<u32>>("tint")?
+                  .map_or(Tint::Clear, Tint::Set)
+            } else {
+               Tint::Keep
+            };
+            let icon = patch.get::<_, Option<String>>("icon")?;
+            let Some(registry) = ctx.userdata::<Desktop<'js>>() else {
+               return Ok(());
+            };
+            let live = registry
+               .message_toolbar_buttons
+               .borrow()
+               .iter()
+               .any(|(held, ..)| *held == id);
+            drop(registry);
+            if !live {
+               return Ok(());
+            }
+            let mut state = state.borrow_mut();
+            if let Some(label) = label {
+               state.0 = label;
+            }
+            match tint {
+               Tint::Keep => {},
+               Tint::Clear => state.1 = None,
+               Tint::Set(tint) => state.1 = Some(tint),
+            }
+            if let Some(icon) = icon {
+               state.3 = composer_icon(Some(icon));
+            }
+            hover_bar::set(id, state.0.clone(), state.1, state.2, state.3);
+            Ok(())
+         },
+      )?,
+   )?;
+   Ok(remove)
+}
+
+/// Drops the message hover toolbar buttons `plugin` added.
+pub fn unload_message_toolbar_buttons(registry: &Desktop<'_>, plugin: &str) {
+   let mut gone = Vec::new();
+   registry
+      .message_toolbar_buttons
+      .borrow_mut()
+      .retain(|&(id, ref owner, _)| {
+         let held = owner == plugin;
+         if held {
+            gone.push(id);
+         }
+         !held
+      });
+   hover_bar::remove(&gone);
+}
+
+/// Runs the `onPress` of message hover toolbar button `button_id` for `message_id`.
+pub fn press_message_toolbar_button(engine: &Engine, button_id: u64, message_id: u64) {
+   engine.with(|ctx| {
+      let Some(registry) = ctx.userdata::<Desktop<'_>>() else {
+         return;
+      };
+      let found = registry
+         .message_toolbar_buttons
+         .borrow()
+         .iter()
+         .find(|(held, ..)| *held == button_id)
+         .map(|(_, plugin, press)| (plugin.clone(), press.clone()));
+      drop(registry);
+      let Some((plugin, press)) = found else {
+         return;
+      };
+      let Ok(arg) = build_message_context(&ctx, message_id, 0, true) else {
+         return;
+      };
+      if let Err(err) = press.call::<_, Value<'_>>((arg,)).catch(&ctx) {
+         log::error!("[{plugin}] addMessageToolbarButton onPress: {err}");
+      }
+   });
+}
+
 /// A press of a `phoenix.ui.addUserPanel` button, kept until its panel is
 /// drawn anew, hidden or removed.
 pub struct UserPanelPress<'js> {
@@ -1964,7 +2257,7 @@ fn view_spec(patch: &Object<'_>) -> crate::views::Spec {
       patch
          .get::<_, Value<'_>>(key)
          .ok()
-         .and_then(|value| parse_rendered(&value, 0, NO_IMAGES, None))
+         .and_then(|value| parse_rendered(&value, 0, NO_IMAGES, None, None))
          .map_or_default(|rendered| vec![rendered.piece()])
    };
    crate::views::Spec {
@@ -2739,6 +3032,13 @@ pub fn desktop_ui_object<'js>(ctx: &Ctx<'js>, plugin: &str) -> rquickjs::Result<
             &options,
             composer::buttons::Place::Account,
          )
+      })?,
+   )?;
+   let hover_owner = plugin.to_owned();
+   ui.set(
+      "addMessageToolbarButton",
+      Function::new(ctx.clone(), move |ctx: Ctx<'js>, options: Object<'js>| {
+         add_message_toolbar_button(&ctx, &hover_owner, &options)
       })?,
    )?;
    for slot_fn in [

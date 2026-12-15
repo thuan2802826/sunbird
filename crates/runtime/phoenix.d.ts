@@ -1452,6 +1452,15 @@ declare namespace Phoenix {
     | { frames: string[]; frameMs?: number }
   );
 
+  /// A pressable inline text action drawn at the end of a message accessory.
+  /// `color` (32-bit ARGB) wins over `danger`. Desktop Phoenix only; other runtimes ignore it.
+  interface AccessoryAction {
+    label: string;
+    danger?: boolean;
+    color?: number;
+    onPress(): void;
+  }
+
   /// Text a `render` returns: plain, colored (32-bit ARGB), or nothing. Under a message's content,
   /// `tint` also colors the message's author and text (32-bit ARGB); `text` may then be empty.
   /// `textColor` (32-bit ARGB) mixes into the message's body text color alone, its alpha the
@@ -1460,7 +1469,8 @@ declare namespace Phoenix {
   /// decorations), and `text` shows everywhere else. With `markup`, a message accessory's `text`
   /// is Discord markup (mentions, emojis, `<t:...>` timestamps and markdown) drawn like a message
   /// in its server and channel, `color` the text markdown leaves alone; Desktop Phoenix draws it,
-  /// and runtimes without it show the text as it is.
+  /// and runtimes without it show the text as it is. `actions` draws pressable inline text links
+  /// at the end of a message accessory on Desktop Phoenix.
   type Rendered =
     | string
     | {
@@ -1470,6 +1480,7 @@ declare namespace Phoenix {
         textColor?: number;
         icons?: RenderedIcon[];
         markup?: boolean;
+        actions?: AccessoryAction[];
       }
     | null
     | undefined
@@ -1566,6 +1577,15 @@ declare namespace Phoenix {
     onPress(ctx: UiContext): void;
   }
 
+  interface MessageButtonOptions {
+    icon: Icon;
+    label: string;
+    /// Optional 32-bit ARGB icon tint.
+    tint?: number;
+    priority?: number;
+    onPress(ctx: MessageContext): void;
+  }
+
   interface ButtonPatch {
     icon?: Icon;
     label?: string;
@@ -1632,6 +1652,11 @@ declare namespace Phoenix {
     /// its tooltip. A `res://` icon shows `label` instead. Only Desktop Phoenix draws it;
     /// elsewhere it does nothing.
     addAccountButton(options: ButtonOptions): ButtonRemover;
+    /// On a message's hover toolbar (next to React, Reply, Forward, and More): `icon` as SVG
+    /// source in the bar's icon color, or in `tint` while it is set, with `label` as its tooltip.
+    /// A `res://` icon shows `label` instead. Pressing it runs `onPress` with that message's
+    /// context. Desktop Phoenix only; elsewhere it does nothing.
+    addMessageToolbarButton?(options: MessageButtonOptions): ButtonRemover;
     /// A line under each message's content, or after its timestamp with `placement: "header"`.
     /// It runs once per message and place, and the result is kept until `update`.
     addMessageAccessory(options: {

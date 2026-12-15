@@ -55,6 +55,7 @@ mod gpui_theme;
 mod headers;
 mod health;
 mod holds;
+mod hover_bar;
 mod icons;
 mod js;
 #[cfg(target_os = "macos")]
@@ -525,6 +526,7 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    feature("icons", || icons::install(&image, &ix));
    feature("composer", || composer::install(&ix));
    feature("composer_buttons", || composer::buttons::install(&image, &ix));
+   feature("hover_bar", || hover_bar::install(&image, &ix));
    feature("gif_picker", || gif_picker::install(&image, &ix));
    feature("user_panel", || user_panel::install(&image, &ix));
    if X86_CODE {

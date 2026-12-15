@@ -58,6 +58,8 @@ pub mod header;
 #[cfg(desktop_locators)]
 pub mod hosted;
 #[cfg(desktop_locators)]
+pub mod hover_bar;
+#[cfg(desktop_locators)]
 pub mod http;
 #[cfg(desktop_locators)]
 pub mod image;
@@ -1685,6 +1687,20 @@ pub const LOCATORS: &[Locator] = &[
                ))
             },
          }
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "message hover bar",
+      families: DESKTOP,
+      run:      |ix| {
+         let found = hover_bar::hover_bar(ix)?;
+         let render = hookable(ix, found.render)?;
+         let wrap = hookable(ix, found.wrap)?;
+         Ok(format!(
+            "render {render} (msg_id +{:#x}), wrap {wrap}, component {:x?}",
+            found.message_id, found.component
+         ))
       },
    },
    #[cfg(desktop_locators)]

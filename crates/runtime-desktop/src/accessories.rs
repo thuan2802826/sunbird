@@ -119,6 +119,8 @@ pub struct RenderedAccessory {
    /// `text` as Discord markup with the names it shows, drawn in its place
    /// under a message.
    pub markup:     Option<Arc<crate::markup::Prepared>>,
+   /// Pressable inline actions drawn at the end of the accessory line.
+   pub actions:    Vec<gpui::AccessoryAction>,
 }
 
 /// Where a channel decoration draws in its row.
@@ -147,6 +149,7 @@ impl RenderedAccessory {
          side,
          header: false,
          markup: None,
+         actions: Vec::new(),
       }
    }
 
@@ -900,6 +903,26 @@ unsafe extern "C" fn render_row_detour(
    out
 }
 
+/// Hands an inline accessory action press to a worker so Discord's UI thread
+/// never waits on JS.
+pub fn press_action(id: u64) {
+   static WORKER: OnceLock<mpsc::Sender<u64>> = OnceLock::new();
+   let worker = WORKER.get_or_init(|| {
+      let (tx, rx) = mpsc::channel::<u64>();
+      let _ = std::thread::Builder::new()
+         .name("sunbird-acc-act".to_owned())
+         .spawn(move || {
+            while let Ok(id) = rx.recv() {
+               if let Some(engine) = phoenix_runtime::engine() {
+                  crate::js::ui::press_accessory_action(&engine, id);
+               }
+            }
+         });
+      tx
+   });
+   let _ = worker.send(id);
+}
+
 /// Wraps the row `sret` rendered for `message_id` with the accessories
 /// plugins returned for it.
 fn decorate(sret: *mut RawAnyElement, message_id: u64, render: RenderContext) {
@@ -922,12 +945,13 @@ fn decorate(sret: *mut RawAnyElement, message_id: u64, render: RenderContext) {
    let header = header.iter().map(RenderedAccessory::piece).collect::<Vec<_>>();
    let lines = rest
       .into_iter()
-      .filter(|item| !item.text.is_empty())
+      .filter(|item| !item.text.is_empty() || !item.actions.is_empty())
       .map(|item| {
          gpui::Line {
-            text:   item.text,
-            color:  item.color,
-            markup: item.markup,
+            text:    item.text,
+            color:   item.color,
+            markup:  item.markup,
+            actions: item.actions,
          }
       })
       .collect::<Vec<_>>();

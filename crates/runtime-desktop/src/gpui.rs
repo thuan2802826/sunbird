@@ -2090,11 +2090,77 @@ pub fn supports_accessories() -> bool {
       .is_some_and(|s| s.div_push_any.is_some() && s.str_into_any.is_some())
 }
 
-/// One accessory line under a message: plain `text`, or its `markup`.
-pub struct Line {
-   pub text:   String,
+/// One pressable inline text action drawn at the end of a message accessory.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccessoryAction {
+   pub id:     u64,
+   pub label:  String,
    pub color:  Option<u32>,
-   pub markup: Option<Arc<crate::markup::Prepared>>,
+   pub danger: bool,
+}
+
+/// One accessory line under a message: plain `text`, or its `markup`, with
+/// optional inline pressable `actions`.
+pub struct Line {
+   pub text:    String,
+   pub color:   Option<u32>,
+   pub markup:  Option<Arc<crate::markup::Prepared>>,
+   pub actions: Vec<AccessoryAction>,
+}
+
+/// Press handler for inline accessory actions; zero-sized so the action id
+/// rides in the data pointer without heap allocation.
+static ACCESSORY_ACTION_VTBL: RcFnVtbl =
+   RcFnVtbl::zst(accessory_action_press as *const c_void);
+
+/// Rust ABI like the `Fn::call` slot it fills, see `modal::scrim_press`.
+unsafe fn accessory_action_press(
+   data: *const u8,
+   _event: *mut u8,
+   phase: u8,
+   hitbox: *const c_void,
+   window: *const c_void,
+   _app: *mut u8,
+) {
+   let _ = std::panic::catch_unwind(|| {
+      if phase == crate::modal::PHASE_BUBBLE && crate::modal::hovered(hitbox, window) {
+         crate::accessories::press_action(data.addr() as u64);
+      }
+   });
+}
+
+fn accessory_action_div(b: &Builder, action: &AccessoryAction) -> Option<RawDiv> {
+   const WHITE_SPACE_NOWRAP: u8 = 1;
+   let pal = crate::mana_theme::sunbird_palette();
+   let hsla = action.color.map_or_else(
+      || {
+         crate::mana_theme::color_to_hsla(
+            if action.danger { pal.danger } else { pal.accent },
+            None,
+         )
+      },
+      argb_to_hsla,
+   );
+   let mut div = b.text_line_weighted(&action.label, hsla, 12.0, Some(500.0))?;
+   b.style_div(&mut div, |s| {
+      s.set(s.at.mouse_cursor, CURSOR_POINTING_HAND);
+      s.float(s.at.flex_shrink, 0.0);
+      s.set(s.at.white_space, WHITE_SPACE_NOWRAP);
+   });
+   crate::modal::listen_mouse_down(&mut div, action.id as *mut u8, &ACCESSORY_ACTION_VTBL);
+   Some(div)
+}
+
+fn accessory_action_row(b: &Builder, actions: &[AccessoryAction]) -> RawDiv {
+   const FLEX_WRAP: u8 = 1;
+   let mut row = b.h_row(8.0, false);
+   b.style_div(&mut row, |s| s.set(s.at.flex_wrap, FLEX_WRAP));
+   for action in actions {
+      if let Some(btn) = accessory_action_div(b, action) {
+         row = b.push_div(row, btn);
+      }
+   }
+   row
 }
 
 /// Wraps a rendered message row `RawAnyElement` in place with native GPUI
@@ -2159,20 +2225,50 @@ pub fn wrap_with_accessories(
          text,
          color,
          markup,
+         actions,
       } in lines
       {
          if let Some(markup) = markup {
             acc_box = b.push_div(acc_box, markup::draw(&b, markup, message, *color));
+            if !actions.is_empty() {
+               acc_box = b.push_div(acc_box, accessory_action_row(&b, actions));
+            }
             continue;
          }
          let hsla = color.map_or(muted, argb_to_hsla);
-         for subline in text.lines() {
-            if subline.is_empty() {
-               continue;
+         let sublines = text
+            .lines()
+            .filter(|subline| !subline.is_empty())
+            .collect::<Vec<_>>();
+         if actions.is_empty() {
+            for subline in sublines {
+               if let Some(line_div) = b.text_line(subline, hsla, 12.0) {
+                  acc_box = b.push_div(acc_box, line_div);
+               }
             }
-            if let Some(line_div) = b.text_line(subline, hsla, 12.0) {
-               acc_box = b.push_div(acc_box, line_div);
+         } else if let Some((last, leading)) = sublines.split_last() {
+            const FLEX_WRAP: u8 = 1;
+            for subline in leading {
+               if let Some(line_div) = b.text_line(subline, hsla, 12.0) {
+                  acc_box = b.push_div(acc_box, line_div);
+               }
             }
+            let mut row = b.h_row(6.0, false);
+            b.style_div(&mut row, |s| s.set(s.at.flex_wrap, FLEX_WRAP));
+            if let Some(line_div) = b.text_line(last, hsla, 12.0) {
+               row = b.push_div(row, line_div);
+            }
+            if let Some(sep) = b.text_line("\u{00b7}", muted, 12.0) {
+               row = b.push_div(row, sep);
+            }
+            for action in actions {
+               if let Some(btn) = accessory_action_div(&b, action) {
+                  row = b.push_div(row, btn);
+               }
+            }
+            acc_box = b.push_div(acc_box, row);
+         } else {
+            acc_box = b.push_div(acc_box, accessory_action_row(&b, actions));
          }
       }
       outer = b.push_div(outer, acc_box);

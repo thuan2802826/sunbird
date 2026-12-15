@@ -303,7 +303,7 @@ pub fn account_actions(ix: &Index<'_>) -> Found<AccountActions> {
 }
 
 /// Every function loading `text` directly (pooled or NUL-terminated).
-fn funcs_loading<'ix>(ix: &'ix Index<'ix>, text: &[u8]) -> crate::index::Funcs<'ix> {
+pub(crate) fn funcs_loading<'ix>(ix: &'ix Index<'ix>, text: &[u8]) -> crate::index::Funcs<'ix> {
    ix.funcs(
       ix.text(text)
          .into_iter()
@@ -315,7 +315,7 @@ fn funcs_loading<'ix>(ix: &'ix Index<'ix>, text: &[u8]) -> crate::index::Funcs<'
 /// Locates [`NodeComponent`] from Discord's tiny `row-ring` wrapper, which
 /// constructs a fallback node, wraps a GPUI closure with key `"row-ring"`, and
 /// pushes that component onto a `Node`.
-fn node_component(ix: &Index<'_>) -> Found<NodeComponent> {
+pub fn node_component(ix: &Index<'_>) -> Found<NodeComponent> {
    let hits = ix.text(b"row-ring");
    let ring = funcs_loading(ix, b"row-ring").one("row-ring component builder")?;
    let steps = ring.flat_steps();

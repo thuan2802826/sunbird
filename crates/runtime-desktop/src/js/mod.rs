@@ -49,7 +49,9 @@ use crate::{
 #[derive(Default)]
 pub struct Desktop<'js> {
    /// `phoenix.ui.addMessageAccessory` callbacks.
-   pub accessories:      RefCell<Vec<DesktopAccessory<'js>>>,
+   pub accessories:       RefCell<Vec<DesktopAccessory<'js>>>,
+   /// Pressable inline actions inside `phoenix.ui.addMessageAccessory` lines.
+   pub accessory_actions: RefCell<Vec<ui::AccessoryActionPress<'js>>>,
    /// `phoenix.ui.addMemberDecoration` callbacks.
    pub members:          RefCell<Vec<DesktopMember<'js>>>,
    /// `phoenix.ui.addMessageHeaderDecoration` callbacks.
@@ -74,7 +76,9 @@ pub struct Desktop<'js> {
    /// `phoenix.ui.addHeaderButton` handlers by id and plugin.
    pub header_buttons:   RefCell<Vec<(u64, String, Function<'js>)>>,
    /// `phoenix.ui.addComposerButton` presses by id and plugin.
-   pub composer_buttons: RefCell<Vec<(u64, String, Function<'js>)>>,
+   pub composer_buttons:        RefCell<Vec<(u64, String, Function<'js>)>>,
+   /// `phoenix.ui.addMessageToolbarButton` presses by id and plugin.
+   pub message_toolbar_buttons: RefCell<Vec<(u64, String, Function<'js>)>>,
    /// `phoenix.ui.addServerListButton` presses by id and plugin.
    pub rail_buttons:     RefCell<Vec<(u64, String, Function<'js>)>>,
    /// `phoenix.ui.addShortcut` handlers by id and plugin.
@@ -127,6 +131,10 @@ pub fn unload(ctx: &Ctx<'_>, name: &str) {
    let mut list = registry.accessories.borrow_mut();
    let before = list.len();
    list.retain(|entry| entry.plugin != name);
+   registry
+      .accessory_actions
+      .borrow_mut()
+      .retain(|press| press.plugin != name);
    if list.len() != before {
       accessories::set_active_count(list.len());
       accessories::clear_cache();
@@ -191,6 +199,7 @@ pub fn unload(ctx: &Ctx<'_>, name: &str) {
       });
 
    ui::unload_composer_buttons(&registry, name);
+   ui::unload_message_toolbar_buttons(&registry, name);
    ui::unload_rail_buttons(&registry, name);
 
    registry

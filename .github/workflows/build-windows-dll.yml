@@ -1,0 +1,67 @@
+name: Build Windows phoenix.dll
+
+on:
+  push:
+    branches:
+      - 'custom/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    env:
+      CARGO_TERM_COLOR: always
+      LIBCLANG_PATH: C:\Program Files\LLVM\bin
+      CLANG_PATH: C:\Program Files\LLVM\bin\clang.exe
+      CC_x86_64_pc_windows_msvc: clang-cl
+      CXX_x86_64_pc_windows_msvc: clang-cl
+      AR_x86_64_pc_windows_msvc: llvm-lib
+      CFLAGS_x86_64_pc_windows_msvc: -Wno-unused-command-line-argument
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup MSVC environment
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+
+      - name: Ensure LLVM bin on PATH
+        shell: pwsh
+        run: |
+          echo "C:\Program Files\LLVM\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          clang-cl --version
+
+      - name: Build phoenix-loader (phoenix.dll) and sigscan
+        shell: pwsh
+        run: |
+          cargo build --locked --release -p phoenix-loader -p sigscan
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-Item target\release\phoenix.dll, target\release\sigscan.exe | Select-Object Name, Length
+
+      - name: Clippy check on touched crates
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          cargo clippy --locked -p phoenix-sigs -p phoenix-runtime-desktop -p phoenix-loader -- -D warnings
+
+      - name: Upload phoenix.dll and sigscan.exe
+        uses: actions/upload-artifact@v4
+        with:
+          name: sunbird-windows-x86_64
+          path: |
+            target/release/phoenix.dll
+            target/release/sigscan.exe
+          if-no-files-found: error

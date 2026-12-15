@@ -1897,6 +1897,7 @@ fn add_composer_button<'js>(
    let tint = options.get::<_, Option<u32>>("tint")?;
    let icon = composer_icon(options.get::<_, Option<String>>("icon")?);
    let on_press = options.get::<_, Function<'js>>("onPress")?;
+   let on_secondary = options.get::<_, Option<Function<'js>>>("onSecondaryPress")?;
    if place == buttons::Place::Account && !buttons::account_hooked() {
       log::warn!("[{plugin}] addAccountButton: the account row isn't hooked on this build");
       return noop_handle(ctx);
@@ -1912,7 +1913,7 @@ fn add_composer_button<'js>(
    registry
       .composer_buttons
       .borrow_mut()
-      .push((id, plugin.to_owned(), on_press));
+      .push((id, plugin.to_owned(), on_press, on_secondary));
    drop(registry);
    let state = Rc::new(RefCell::new((label.clone(), tint, icon)));
    buttons::set(place, Button {
@@ -2388,7 +2389,7 @@ pub fn unload_composer_buttons(registry: &Desktop<'_>, plugin: &str) {
    registry
       .composer_buttons
       .borrow_mut()
-      .retain(|&(id, ref owner, _)| {
+      .retain(|&(id, ref owner, _, _)| {
          let held = owner == plugin;
          if held {
             gone.push(id);
@@ -2398,8 +2399,15 @@ pub fn unload_composer_buttons(registry: &Desktop<'_>, plugin: &str) {
    composer::buttons::remove(&gone);
 }
 
-/// Runs the `onPress` of composer or account button `id`.
-pub fn press_composer_button(engine: &Engine, id: u64) {
+/// Runs the `onPress` (or `onSecondaryPress` when `secondary`) of composer or
+/// account button `id`.
+pub fn press_composer_button(
+   engine: &Engine,
+   id: u64,
+   secondary: bool,
+   shift: bool,
+   ctrl: bool,
+) {
    engine.with(|ctx| {
       let Some(registry) = ctx.userdata::<Desktop<'_>>() else {
          return;
@@ -2409,7 +2417,14 @@ pub fn press_composer_button(engine: &Engine, id: u64) {
          .borrow()
          .iter()
          .find(|(held, ..)| *held == id)
-         .map(|(_, plugin, press)| (plugin.clone(), press.clone()));
+         .and_then(|(_, plugin, press, secondary_press)| {
+            let handler = if secondary {
+               secondary_press.clone()?
+            } else {
+               press.clone()
+            };
+            Some((plugin.clone(), handler))
+         });
       drop(registry);
       let Some((plugin, press)) = found else {
          return;
@@ -2417,8 +2432,15 @@ pub fn press_composer_button(engine: &Engine, id: u64) {
       let Ok(arg) = build_message_context(&ctx, 0, 0, false) else {
          return;
       };
+      let _ = arg.set("shiftKey", shift);
+      let _ = arg.set("ctrlKey", ctrl);
       if let Err(err) = press.call::<_, Value<'_>>((arg,)).catch(&ctx) {
-         log::error!("[{plugin}] button onPress: {err}");
+         let kind = if secondary {
+            "onSecondaryPress"
+         } else {
+            "onPress"
+         };
+         log::error!("[{plugin}] button {kind}: {err}");
       }
    });
 }

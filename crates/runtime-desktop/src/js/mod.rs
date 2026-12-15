@@ -75,8 +75,8 @@ pub struct Desktop<'js> {
    pub double_taps:      RefCell<Vec<(u64, String, Function<'js>)>>,
    /// `phoenix.ui.addHeaderButton` handlers by id and plugin.
    pub header_buttons:   RefCell<Vec<(u64, String, Function<'js>)>>,
-   /// `phoenix.ui.addComposerButton` presses by id and plugin.
-   pub composer_buttons:        RefCell<Vec<(u64, String, Function<'js>)>>,
+   /// `phoenix.ui.addComposerButton` presses by id and plugin (`onPress`, optional `onSecondaryPress`).
+   pub composer_buttons:        RefCell<Vec<(u64, String, Function<'js>, Option<Function<'js>>)>>,
    /// `phoenix.ui.addMessageToolbarButton` presses by id and plugin.
    pub message_toolbar_buttons: RefCell<Vec<(u64, String, Function<'js>)>>,
    /// `phoenix.ui.addServerListButton` presses by id and plugin.

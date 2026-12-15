@@ -997,25 +997,55 @@ pub mod buttons {
 
    const unsafe extern "C" fn noop_drop(_data: *mut u8) {}
 
+   /// Dispatched from `mouse_press` / `press` to the composer worker thread.
+   struct PressEvent {
+      id:        u64,
+      secondary: bool,
+      shift:     bool,
+      ctrl:      bool,
+   }
+
    /// Rust ABI like the `Fn::call` slot it fills, see `modal::scrim_press`.
    unsafe fn mouse_press(
       data: *const u8,
-      _event: *mut u8,
+      event: *mut u8,
       phase: u8,
       hitbox: *const c_void,
       window: *const c_void,
-      _app: *mut u8,
+      app: *mut u8,
    ) {
+      const MOUSE_BUTTON: usize = 0x10;
+      const MOUSE_RIGHT: u8 = 3;
+
       let _ = panic::catch_unwind(|| {
          if phase == modal::PHASE_BUBBLE && modal::hovered(hitbox, window) {
+            use crate::os::{
+               DesktopOs as _,
+               Os,
+            };
+
             let id = data as u64;
+            // SAFETY: GPUI passes a valid `MouseDownEvent` pointer; its
+            // `MouseButton` enum sits at offset `0x10` (Right = 3).
+            let secondary =
+               !event.is_null() && unsafe { event.add(MOUSE_BUTTON).read() } == MOUSE_RIGHT;
+            let modifiers = Os::tap_modifiers();
+            if secondary && !app.is_null() {
+               // SAFETY: `app` is GPUI's live `&mut App` for this mouse event.
+               unsafe { modal::stop_propagation(app) };
+            }
             // GPUI draws the picker over the toast a press may raise, so it
             // closes through Discord's own Ctrl+G, as `gif_menu` does.
             #[cfg(any(x86_desktop, target_os = "macos"))]
-            if crate::gif_picker::holds(id) {
+            if !secondary && crate::gif_picker::holds(id) {
                crate::gpui_shortcuts::press_after_input(b"g");
             }
-            let _ = worker().send(id);
+            let _ = worker().send(PressEvent {
+               id,
+               secondary,
+               shift: modifiers.shift,
+               ctrl: modifiers.ctrl,
+            });
          }
       });
    }
@@ -1146,21 +1176,28 @@ pub mod buttons {
       // SAFETY: GPUI passes a pointer to the `u64` payload of the `Rc` that
       // `build_raw_button` allocated.
       let id = unsafe { *id };
-      let _ = worker().send(id);
+      let _ = worker().send(PressEvent {
+         id,
+         secondary: false,
+         shift:     false,
+         ctrl:      false,
+      });
    }
 
-   fn worker() -> &'static mpsc::Sender<u64> {
-      static WORKER: OnceLock<mpsc::Sender<u64>> = OnceLock::new();
+   fn worker() -> &'static mpsc::Sender<PressEvent> {
+      static WORKER: OnceLock<mpsc::Sender<PressEvent>> = OnceLock::new();
       WORKER.get_or_init(|| {
-         let (tx, rx) = mpsc::channel::<u64>();
+         let (tx, rx) = mpsc::channel::<PressEvent>();
          let _ = std::thread::Builder::new()
             .name("sunbird-composer".to_owned())
             .spawn(move || {
-               while let Ok(id) = rx.recv() {
-                  if id & OWNED != 0 {
-                     imports::pressed(id);
+               while let Ok(ev) = rx.recv() {
+                  if ev.id & OWNED != 0 {
+                     if !ev.secondary {
+                        imports::pressed(ev.id);
+                     }
                   } else if let Some(engine) = phoenix_runtime::engine() {
-                     js::ui::press_composer_button(&engine, id);
+                     js::ui::press_composer_button(&engine, ev.id, ev.secondary, ev.shift, ev.ctrl);
                   }
                }
             });

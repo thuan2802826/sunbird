@@ -1355,6 +1355,10 @@ declare namespace Phoenix {
     channelId: string | null;
     /// The signed-in user's snowflake id, when available from Phoenix's cache.
     currentUserId: string | null;
+    /// Whether Shift was held when the button was pressed (desktop composer/account buttons).
+    readonly shiftKey?: boolean;
+    /// Whether Ctrl was held when the button was pressed (desktop composer/account buttons).
+    readonly ctrlKey?: boolean;
     reply(text: string): string;
   }
 
@@ -1575,6 +1579,8 @@ declare namespace Phoenix {
     tint?: number;
     priority?: number;
     onPress(ctx: UiContext): void;
+    /// Optional right-click handler (desktop composer/account buttons).
+    onSecondaryPress?(ctx: UiContext): void;
   }
 
   interface MessageButtonOptions {

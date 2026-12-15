@@ -130,10 +130,11 @@ const POSITION_ABSOLUTE: u8 = 1;
 const OVERFLOW_HIDDEN: u8 = 2;
 const DISPLAY_NONE: u8 = 3;
 const WHITE_SPACE_NOWRAP: u8 = 1;
-/// A panel's padding and line, its title over its subtitle, and the gap before
-/// each part after them. Spacers hold this much room, so the parts have fixed
-/// heights.
-const FRAME_PX: f32 = 17.0;
+/// A panel's padding, border and gap below it, its title over its subtitle,
+/// and the gap before each part after them. Spacers hold this much room, so
+/// the parts have fixed heights.
+const CARD_GAP_PX: f32 = 6.0;
+const FRAME_PX: f32 = 18.0 + CARD_GAP_PX;
 const TEXT_PX: f32 = 38.0;
 /// What each line after the first adds to the title and to the subtitle (a
 /// plugin breaks long text with `\n`, which GPUI's text layout honors).
@@ -384,10 +385,11 @@ fn spacer(px: f32) -> Option<RawDiv> {
 }
 
 /// Panel `index`: its title over its subtitle, then its buttons spread across
-/// the width, set off from what follows by a line in the theme's border color.
-/// It has no background of its own, so it shows the account area's.
+/// the width, styled as a rounded surface card matching Discord's floating
+/// account pill below it.
 fn card(panel: &Panel, top: f32, px: f32) -> Option<RawDiv> {
    let palette = mana_theme::sunbird_palette();
+   let bg = mana_theme::color_to_hsla(palette.bg_surface, None);
    let line = mana_theme::color_to_hsla(palette.border, None);
    let icon = mana_theme::color_to_hsla(palette.icon, None);
    let accent = mana_theme::color_to_hsla(palette.accent, None);
@@ -398,11 +400,13 @@ fn card(panel: &Panel, top: f32, px: f32) -> Option<RawDiv> {
       s.length(s.at.inset[0], gpui_px(top));
       s.length(s.at.inset[1], gpui_px(0.0));
       s.length(s.at.inset[3], gpui_px(0.0));
-      s.length(s.at.size[1], gpui_px(px));
+      s.length(s.at.size[1], gpui_px(px - CARD_GAP_PX));
       s.set(s.at.overflow_x, OVERFLOW_HIDDEN);
       s.set(s.at.white_space, WHITE_SPACE_NOWRAP);
       s.lengths(&s.at.padding, gpui_px(8.0));
-      s.length(s.at.border_widths[2], gpui_px(1.0));
+      s.lengths(&s.at.corner_radii, gpui_px(8.0));
+      s.solid_background(bg);
+      s.lengths(&s.at.border_widths, gpui_px(1.0));
       s.hsla(s.at.border_color, line);
    });
    card = push_div(card, heading(panel)?);
